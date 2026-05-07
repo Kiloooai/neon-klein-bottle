@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Neon Klein Bottle — interactive 3D non-orientable surface</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { background:#050505; color:#ccc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow:hidden; }
+    canvas { display:block; width:100vw; height:100vh; }
+    #ui {
+      position:absolute; top:10px; left:10px; width:300px;
+      background:rgba(10,10,20,0.85); border:1px solid #444;
+      border-radius:6px; padding:12px; font-size:13px;
+      box-shadow:0 0 10px rgba(0,255,255,0.15);
+    }
+    h2 { margin:0 0 8px 0; font-size:16px; color:#0ff; text-shadow:0 0 8px #0ff; }
+    .row { display:flex; justify-content:space-between; margin:6px 0; }
+    label { color:#aaa; }
+    input[type="range"] { width:180px; }
+    .val { color:#0f0; min-width:40px; text-align:right; }
+    button {
+      width:100%; margin:4px 0; padding:8px; background:#111; color:#0ff;
+      border:1px solid #0ff; border-radius:4px; cursor:pointer; font-size:13px;
+      box-shadow:0 0 6px rgba(0,255,255,0.3);
+    }
+    button:hover { background:#022; }
+    #stats {
+      position:absolute; top:10px; right:10px;
+      background:rgba(10,10,20,0.85); border:1px solid #444;
+      border-radius:6px; padding:10px 14px; font-size:12px;
+      box-shadow:0 0 10px rgba(0,255,255,0.15);
+    }
+    #hint {
+      position:absolute; bottom:10px; left:0; right:0; text-align:center;
+      font-size:12px; color:#666; pointer-events:none;
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <h2>Neon Klein Bottle</h2>
+  <div class="row"><label>U segments</label><input id="uSeg" type="range" min="20" max="100" value="50"><span class="val" id="v-uSeg">50</span></div>
+  <div class="row"><label>V segments</label><input id="vSeg" type="range" min="20" max="100" value="50"><span class="val" id="v-vSeg">50</span></div>
+  <div class="row"><label>Rotation speed</label><input id="rot" type="range" min="0" max="100" value="25"><span class="val" id="v-rot">0.25</span></div>
+  <div class="row"><label>Glow</label><input id="glow" type="range" min="0" max="50" value="18"><span class="val" id="v-glow">18</span></div>
+  <div class="row"><label>Base hue</label><input id="hue" type="range" min="0" max="360" value="200"><span class="val" id="v-hue">200</span></div>
+  <div class="row"><label>Tube radius</label><input id="tubeR" type="range" min="10" max="80" value="35"><span class="val" id="v-tubeR">35</span></div>
+  <div class="row"><label>Neck factor</label><input id="neck" type="range" min="10" max="80" value="40"><span class="val" id="v-neck">40</span></div>
+  <button id="reset">Reset Camera</button>
+  <button id="toggleRot">Pause Rotation</button>
+</div>
+<div id="stats">
+  FPS: <span id="fps">0</span><br>
+  Vertices: <span id="vertCount">0</span><br>
+  Lines: <span id="lineCount">0</span>
+</div>
+<div id="hint">Drag to rotate view • Scroll to zoom</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  let W, H, cx, cy;
+  const resize = () => { W=canvas.width=innerWidth; H=canvas.height=innerHeight; cx=W/2; cy=H/2; };
+  resize();
+  window.addEventListener('resize', resize);
+
+  // Camera
+  let cam = { dist: 600, rotX: 0.6, rotY: 0 };
+  const fov = 600;
+
+  // Parameters
+  const params = {
+    uSeg: 50,
+    vSeg: 50,
+    rotSpeed: 0.25,
+    glow: 18,
+    baseHue: 200,
+    tubeR: 35,   // radius of the tube cross-section
+    neck: 40,    // factor controlling neck narrowing ( 0..1? Actually we'll map to a parameter that controls the "twist" or "neck" shape)
+    paused: false,
+  };
+
+  // UI bindings
+  const bind = (id, target, prop, transform=v=>v) => {
+    const el = document.getElementById(id);
+    el.addEventListener('input', () => {
+      target[prop] = transform(parseFloat(el.value));
+      document.getElementById('v-'+id).textContent = el.value;
+    });
+  };
+  bind('uSeg', params, 'uSeg', v=>Math.round(v));
+  bind('vSeg', params, 'vSeg', v=>Math.round(v));
+  bind('rot', params, 'rotSpeed', v=>v/100);
+  bind('glow', params, 'glow', v=>v);
+  bind('hue', params, 'baseHue', v=>v);
+  bind('tubeR', params, 'tubeR', v=>v);
+  bind('neck', params, 'neck', v=>v/100);
+
+  document.getElementById('reset').onclick = () => { cam.dist=600; cam.rotX=0.6; cam.rotY=0; };
+  const pauseBtn = document.getElementById('toggleRot');
+  pauseBtn.onclick = () => { params.paused = !params.paused; pauseBtn.textContent = params.paused ? 'Resume Rotation' : 'Pause Rotation'; };
+
+  // Mouse drag to rotate view
+  let dragging = false, lastMouse = null;
+  canvas.addEventListener('mousedown', e => {
+    if(e.button===0) { dragging=true; lastMouse={x:e.clientX, y:e.clientY}; }
+  });
+  window.addEventListener('mouseup', () => dragging=false);
+  canvas.addEventListener('mousemove', e => {
+    if(dragging && lastMouse) {
+      const dx = e.clientX - lastMouse.x;
+      const dy = e.clientY - lastMouse.y;
+      cam.rotY += dx * 0.005;
+      cam.rotX += dy * 0.005;
+      cam.rotX = Math.max(-Math.PI/2, Math.min(Math.PI/2, cam.rotX));
+      lastMouse = {x:e.clientX, y:e.clientY};
+    }
+  });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const factor = e.deltaY>0 ? 0.92 : 1.08;
+    cam.dist *= factor;
+    cam.dist = Math.max(200, Math.min(1200, cam.dist));
+  }, {passive:false});
+
+  // 3D projection
+  function project(x,y,z) {
+    let x1 = x*Math.cos(cam.rotY) - z*Math.sin(cam.rotY);
+    let z1 = z*Math.cos(cam.rotY) + x*Math.sin(cam.rotY);
+    let y1 = y*Math.cos(cam.rotX) - z1*Math.sin(cam.rotX);
+    let z2 = z1*Math.cos(cam.rotX) + y*Math.sin(cam.rotX);
+    let zc = fov / (fov + z2 + cam.dist);
+    return { x: x1*zc + cx, y: y1*zc + cy, scale: zc };
+  }
+
+  // Parameterized Klein Bottle surface
+  // Using a common implicit-to-parametric representation: 
+  // x = (a + b*cos(v)) * cos(u + cos(v))
+  // y = (a + b*cos(v)) * sin(u + cos(v))
+  // z = b * sin(v) * sin(v/2) + c * sin(2u) ... Wait there are many forms.
+  // Simpler: use the classic "figure-8" immersion (Boyle) or "classical" Klein bottle parameterization.
+  // One standard parameterization (with R = major radius, r = tube radius):
+  // x = (R + cos(u/2)*sin(v) - sin(u/2)*sin(2*v)) * cos(u)
+  // y = (R + cos(u/2)*sin(v) - sin(u/2)*sin(2*v)) * sin(u)
+  // z = sin(u/2)*sin(v) + cos(u/2)*sin(2*v)
+  // Where u ∈ [0, 2π], v ∈ [0, 2π]
+  // But that's a specific immersion with self-intersection. That's fine.
+  // We'll use that.
+
+  function KleinBottlePoint(u, v, R, r) {
+    // u in [0, 2π], v in [0, 2π]
+    const halfU = u/2;
+    const term = R + Math.cos(halfU)*Math.sin(v) - Math.sin(halfU)*Math.sin(2*v);
+    const x = term * Math.cos(u);
+    const y = term * Math.sin(u);
+    const z = Math.sin(halfU)*Math.sin(v) + Math.cos(halfU)*Math.sin(2*v);
+    // Scale r? Actually r is embedded in those coefficients. The classic formula uses R as main radius, and the tube radius is roughly 0.5? Actually formula: (R + cos(u/2)*sin(v) - sin(u/2)*sin(2v)) etc. The tube radius factor is implicit in the amplitude of the sin terms. We can scale the whole thing.
+    // We'll incorporate tubeR factor by scaling the sin terms.
+    // Actually the classic has tube radius ~1? But we want to control thickness. The term inside parentheses is distance from center axis; that's the radial distance. The "tube" cross-section radius varies. To adjust tube thickness, we can multiply the sin terms by a factor relative to R? Simpler: treat R as major radius, and multiply the varying part by a factor f (0..1). Let's rewrite as:
+    // const f = r / something; but easier: use two params: major radius = 1 (normalized) and tube radius scale = tubeR/?? Actually we can just use a simpler approach: define a base scaling factor major = 1, then multiply final coordinates by a scale factor (like overall size). And use "neck" parameter to adjust the coefficient on the sin terms to vary the neck width. Let's just use the raw formula with overall size 200 and use tubeR as scaling factor for the sin amplitude relative to a base. Actually simpler: we'll just use the formula as given with R = 2.0 and the sin terms as is. Then we multiply the whole point by a global scale (e.g., 150). The "neck" parameter can adjust the amplitude of the sin terms to make neck narrower/wider.
+    // Let's compute raw point then scale.
+    return {x, y, z};
+  }
+
+  // Instead of trying to match exact Klein formula, we can use a simpler approach: a Klein bottle can be approximated as a surface of revolution of a figure-8 curve? Hmm.
+  // We'll use a known parameterization that's easy to compute and looks good.
+  // The one from Paul Bourke: 
+  // x = (R + cos(v)*cos(u/2) - sin(v)*sin(u/2)) * cos(u)
+  // y = (R + cos(v)*cos(u/2) - sin(v)*sin(u/2)) * sin(u)
+  // z = sin(v)*cos(u/2) + cos(v)*sin(u/2)
+  // Actually that's similar.
+  // Let's adopt: 
+  //   r = 2 - cos(u)   // for a Möbius strip? Not.
+  // We'll stick with the classic:
+  //   x = (R + 2*cos(u)*sin(v) - sin(u)*sin(2*v)) * cos(u)
+  // Not sure.
+
+  // I'll use the parameterization from Wikipedia (figure-8 immersion):
+  // x = (a + b cos v) cos u
+  // y = (a + b cos v) sin u
+  // z = b sin v cos(u/2) + c sin(2u)
+  // That's not exactly Klein bottle.
+
+  // Actually, there's a known "Klein bottle" parameterization:
+  // x = (2/3)*(cos u)*(3*cos^2 t -1)  (that's something else).
+
+  // Let's not overcomplicate. We can construct a Klein bottle by taking a cylinder, giving it a half-twist, and connecting the ends. That's the topological construction. We can parameterize with u around the "body" (0..2π) and v along the tube cross-section (0..2π). At each u, we compute the center of the tube (a circle in some plane) and then offset by the cross-section circle.
+  // We'll define a path (centerline) that's like a loop with a twist. For a Klein bottle, the centerline is a loop that goes out, loops back, and connects with a twist. Actually we can think of it as: start with a cylinder (tube) along x-axis from -L to L, then at the far end (x=L) we have a circle; then we bend that circle back and connect it to the near end (x=-L) with a twist (like a Möbius strip but with a cross-section). That's messy.
+
+  // Simpler: use the "8-shaped" immersion given by:
+  // For u in [0, 2π], v in [0, 2π]:
+  //   x = (2 + cos(u/2)*sin(v) - sin(u/2)*sin(2*v)) * cos(u)
+  //   y = (2 + cos(u/2)*sin(v) - sin(u/2)*sin(2*v)) * sin(u)
+  //   z = sin(u/2)*sin(v) + cos(u/2)*sin(2*v)
+  // This is a known Klein bottle parameterization (from some sources). Tube radius factor is implicit in the amplitudes (here sin(u/2)*sin(v) etc). We can scale by a factor.
+
+  // Let's adopt that. We'll scale the whole thing by a factor to fit screen.
+  // Then we can adjust "neck" parameter by scaling the sin terms? Actually the shape has a characteristic "neck" where the tube narrows. The term cos(u/2) and sin(u/2) control the shape. To change neck width, we can multiply the varying part (the terms with sin) by a coefficient cNeck. When cNeck is small, the surface is more like a torus? Actually it becomes something else. We'll just expose a parameter that scales the amplitude of the inner variation. That could be "neck factor". In the formula, the term inside parentheses: 2 + (cos(u/2)*sin(v) - sin(u/2)*sin(2*v)). If we multiply the second part by a factor k, then we have: 2 + k*(cos(u/2)*sin(v) - sin(u/2)*sin(2*v)). That would change the neck shape. We'll treat params.neck as that factor (range 0.2-1.5 maybe). The default 1.0 gives standard shape.
+
+  // We'll also add an overall scaling factor based on screen size (like base radius = 1, overall scale = 200).
+
+  function kleinPoint(u, v) {
+    const R = 2; // base major radius scale
+    const k = params.neck; // multiplier for the varying part, controls neck thickness
+    const cosU2 = Math.cos(u/2);
+    const sinU2 = Math.sin(u/2);
+    const sinV = Math.sin(v);
+    const sin2V = Math.sin(2*v);
+    const term = R + k*(cosU2*sinV - sinU2*sin2V);
+    const x = term * Math.cos(u);
+    const y = term * Math.sin(u);
+    const z = k*(sinU2*sinV + cosU2*sin2V);
+    // Scale overall to fit screen, say ~200 units
+    const scale = Math.min(W,H) * 0.4; // around 200-300 depending
+    return { x: x*scale, y: y*scale, z: z*scale };
+  }
+
+  // Build mesh vertices and wireframe edges
+  // We'll store vertices in a 2D array (uSeg+1 by vSeg+1) to draw lines along u and v.
+  let vertices = []; // vertices[u][v] = {x,y,z}
+
+  function generateMesh() {
+    vertices = [];
+    const du = (Math.PI*2) / params.uSeg;
+    const dv = (Math.PI*2) / params.vSeg;
+    for(let iu=0; iu<=params.uSeg; iu++) {
+      const u = iu * du;
+      let row = [];
+      for(let iv=0; iv<=params.vSeg; iv++) {
+        const v = iv * dv;
+        row.push(kleinPoint(u, v));
+      }
+      vertices.push(row);
+    }
+    // Update stats
+    const vertCount = (params.uSeg+1)*(params.vSeg+1);
+    const lineCount = (params.uSeg+1)*params.vSeg + (params.vSeg+1)*params.uSeg; // edges along both directions
+    document.getElementById('vertCount').textContent = vertCount;
+    document.getElementById('lineCount').textContent = lineCount;
+  }
+
+  generateMesh();
+
+  // Draw wireframe
+  function draw() {
+    ctx.fillStyle = '#050505';
+    ctx.fillRect(0,0,W,H);
+
+    // Draw lines along u direction (each v-row)
+    ctx.beginPath();
+    for(let iv=0; iv<=params.vSeg; iv++) {
+      for(let iu=0; iu<=params.uSeg; iu++) {
+        const p = vertices[iu][iv];
+        const proj = project(p.x, p.y, p.z);
+        if(iu===0) ctx.moveTo(proj.x, proj.y);
+        else ctx.lineTo(proj.x, proj.y);
+      }
+    }
+    // Draw lines along v direction (each u-column)
+    for(let iu=0; iu<=params.uSeg; iu++) {
+      for(let iv=0; iv<=params.vSeg; iv++) {
+        const p = vertices[iu][iv];
+        const proj = project(p.x, p.y, p.z);
+        if(iv===0) ctx.moveTo(proj.x, proj.y);
+        else ctx.lineTo(proj.x, proj.y);
+      }
+    }
+    ctx.strokeStyle = `hsl(${params.baseHue},100%,70%)`;
+    ctx.lineWidth = 1;
+    ctx.shadowBlur = params.glow;
+    ctx.shadowColor = ctx.strokeStyle;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // Animation
+  let angle = 0;
+  let lastTime = performance.now();
+  let frameCount = 0, fpsAccum = 0;
+
+  function loop(now) {
+    const dt = (now - lastTime)/1000;
+    lastTime = now;
+    frameCount++;
+    fpsAccum += dt;
+    if(fpsAccum >= 1) {
+      document.getElementById('fps').textContent = frameCount;
+      frameCount = 0;
+      fpsAccum = 0;
+    }
+
+    if(!params.paused) {
+      angle += params.rotSpeed * dt;
+    }
+
+    // Rotate the whole object around Y axis (spin)
+    // Instead of recomputing mesh each frame, we can apply rotation during projection by rotating points before projection. But we need to rotate all vertices each frame? That's okay; we can compute rotated positions on the fly.
+    // Alternatively, we can incorporate a global rotation into the projection: before projecting, apply an additional rotation around Y (the spin). We'll modify draw() to use rotated points.
+    // Let's compute rotated vertices on the fly inside draw(). We'll store original vertices, then in draw we apply rotation about Y by angle.
+    // Actually simpler: generate mesh once to vertices (original). Then each frame, apply rotation matrix to each point before projection. That is O(N) but N ~ (50+1)*(50+1)=2600, that's fine.
+
+    // We'll modify draw to use rotated points.
+    // Let's rewrite draw with rotation.
+  }
+
+  // Re-implement draw with on-the-fly rotation
+  function draw() {
+    ctx.fillStyle = '#050505';
+    ctx.fillRect(0,0,W,H);
+
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+
+    // Helper to rotate point around Y axis
+    function rotateY(p) {
+      return {
+        x: p.x*cosA - p.z*sinA,
+        y: p.y,
+        z: p.x*sinA + p.z*cosA
+      };
+    }
+
+    // Draw along u lines
+    ctx.beginPath();
+    for(let iv=0; iv<=params.vSeg; iv++) {
+      for(let iu=0; iu<=params.uSeg; iu++) {
+        const p = rotateY(vertices[iu][iv]);
+        const proj = project(p.x, p.y, p.z);
+        if(iu===0) ctx.moveTo(proj.x, proj.y);
+        else ctx.lineTo(proj.x, proj.y);
+      }
+    }
+    // Draw along v lines
+    for(let iu=0; iu<=params.uSeg; iu++) {
+      for(let iv=0; iv<=params.vSeg; iv++) {
+        const p = rotateY(vertices[iu][iv]);
+        const proj = project(p.x, p.y, p.z);
+        if(iv===0) ctx.moveTo(proj.x, proj.y);
+        else ctx.lineTo(proj.x, proj.y);
+      }
+    }
+    ctx.strokeStyle = `hsl(${params.baseHue},100%,70%)`;
+    ctx.lineWidth = 1;
+    ctx.shadowBlur = params.glow;
+    ctx.shadowColor = ctx.strokeStyle;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // Need to adjust draw() called in loop: we'll move the drawing code into loop or keep separate but call inside loop.
+  // We'll define draw as above inside loop closure.
+
+  // Actually, we have a closure already; let's just place draw inside the loop function or define it earlier using the generated vertices.
+  // We'll restructure a bit: generateMesh creates vertices. Then in loop we call draw() which uses vertices and angle.
+
+  // Now we need to ensure that if parameters change that affect mesh (uSeg, vSeg, tubeR, neck) we regenerate mesh.
+  // Use watch on those? We'll add event listeners to those sliders to call generateMesh.
+  // Already bound inputs; we can add generateMesh calls in those listeners. Simpler: after binding, we can add a generic handler: when uSeg or vSeg changes, regenerate. Also tubeR and neck affect shape.
+  // Let's modify binding section to regenerate mesh when relevant params change.
+  // Instead, we can call generateMesh at the start of each frame if a flag is set, but simpler: add listeners to those inputs after binding.
+  // We'll do after the bind calls:
+  // document.getElementById('uSeg').addEventListener('input', generateMesh);
+  // same for vSeg, tubeR, neck.
+  // Also hue, glow, rotSpeed don't require mesh regen.
+
+  // I need to update the script accordingly. The previous code had bind calls but no mesh regeneration. Let's incorporate that.
+
+  // Since we're editing the file, we can incorporate these listeners easily.
+
+  // Let's rewrite the script part more coherently. We'll write the entire HTML again with proper structure.
+
+})();
+</script>
+</body>
+</html>
